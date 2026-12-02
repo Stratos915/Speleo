@@ -28,6 +28,10 @@
 //                       60 giorni o scaduta: email, avviso nell'app e notifica push ad admin,
 //                       presidente e magazziniere. Un avviso quando entra nei 60 giorni e uno
 //                       quando scade (migrazione 20).
+//  13. USCITA_CONTENUTI foto o feedback aggiunti a un'uscita/evento GIÀ chiuso: email e push
+//                       ai partecipanti e al responsabile, escluso chi ha caricato, dopo
+//                       10 minuti di calma (migrazione 24). A uscita chiusa cambiare i
+//                       partecipanti non manda nessun avviso.
 //
 // Adesioni (migrazione 15): gli avvisi di nuova uscita e i promemoria portano i pulsanti
 // «Partecipo · Forse · No» (push) e tre link personali (email), firmati con il segreto
@@ -1713,6 +1717,151 @@ async function checkAcarRevisioni(supabase: SupabaseClient, config: Config, runI
 }
 
 // ---------------------------------------------------------------------------
+// 13. Foto e feedback aggiunti a uscite/eventi già chiusi (migrazione 24)
+// ---------------------------------------------------------------------------
+// A uscita chiusa l'unico avviso è questo: aggiungere partecipanti non avvisa nessuno.
+// Avvisa i partecipanti e il responsabile (escluso chi ha caricato), con email e push,
+// secondo le preferenze di ciascuno. Più caricamenti ravvicinati = un solo avviso.
+const CONTENUTI_CALMA_MINUTI = 10;
+
+async function checkContenutiChiuse(supabase: SupabaseClient, config: Config, runId: string, now: Date) {
+  const kind = "USCITA_CONTENUTI";
+  const since = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000).toISOString();
+  const { data: righe, error } = await supabase
+    .from("uscite_contenuti")
+    .select("id, uscita_id, foto, feedback, autore, created_at")
+    .gte("created_at", since)
+    .order("created_at", { ascending: true });
+  if (error) {
+    if (["42P01", "PGRST205"].includes((error as any).code)) return { total: 0, new: 0, skipped: "migrazione 24 mancante" };
+    throw error;
+  }
+  if (!righe?.length) return { total: 0, new: 0 };
+
+  const { data: fatti, error: fattiError } = await supabase
+    .from("notification_log")
+    .select("ref_id")
+    .eq("kind", kind)
+    .in("ref_id", righe.map((riga: any) => String(riga.id)));
+  if (fattiError) throw fattiError;
+  const giaFatti = new Set((fatti ?? []).map((row: any) => row.ref_id));
+  const nuovi = righe.filter((riga: any) => !giaFatti.has(String(riga.id)));
+  if (!nuovi.length) return { total: righe.length, new: 0 };
+
+  const gruppi = new Map<string, any[]>();
+  for (const riga of nuovi) gruppi.set(riga.uscita_id, [...(gruppi.get(riga.uscita_id) ?? []), riga]);
+
+  // Si aspetta che il caricamento sia finito: nessuna novità da qualche minuto.
+  const calma = now.getTime() - CONTENUTI_CALMA_MINUTI * 60 * 1000;
+  const pronti = [...gruppi.entries()].filter(([, lista]) =>
+    new Date(lista[lista.length - 1].created_at).getTime() <= calma
+  );
+  const inAttesa = gruppi.size - pronti.length;
+  if (!pronti.length) return { total: nuovi.length, new: 0, in_attesa: inAttesa };
+
+  const priv = await loadPrivateConfig(supabase);
+  if (!priv) return { total: nuovi.length, new: 0, skipped: "migrazione 09 mancante" };
+  const soloA = (priv.get("avvisi_uscite_solo_a") || "").trim().toLowerCase();
+  const appUrl = (priv.get("app_url") || APP_URL_DEFAULT).replace(/\/+$/, "");
+
+  const usciteIds = pronti.map(([uscitaId]) => uscitaId);
+  const [{ data: uscite, error: usciteError }, { data: profili, error: profiliError }, { data: preferenze, error: prefError }] =
+    await Promise.all([
+      supabase.from("uscite")
+        .select("id, titolo, data, luogo, tipo, status, responsabile_id, participants_ids, photo_urls, feedback")
+        .in("id", usciteIds),
+      supabase.from("profiles").select("id, email, member_id, approval_status").eq("approval_status", "approved"),
+      supabase.from("notifica_preferenze").select("user_id, email, push"),
+    ]);
+  if (usciteError) throw usciteError;
+  if (profiliError) throw profiliError;
+  if (prefError) throw prefError;
+  const usciteMap = new Map<string, any>((uscite ?? []).map((u: any) => [u.id, u]));
+  const profiliMap = new Map<string, any>((profili ?? []).map((p: any) => [p.id, p]));
+  const pref = new Map<string, any>((preferenze ?? []).map((row: any) => [row.user_id, row]));
+
+  const sociIds = (uscite ?? []).flatMap((u: any) => [...(u.participants_ids ?? []), u.responsabile_id]).filter(Boolean);
+  const legami = await profiliDeiSoci(supabase, sociIds as string[]);
+  const profiloDelSocio = (memberId: string) => {
+    const collegato = profiliMap.get(legami.get(String(memberId)) ?? "");
+    if (collegato) return collegato;
+    return (profili ?? []).find((p: any) => String(p.member_id ?? "") === String(memberId)) ?? null;
+  };
+
+  let avvisati = 0;
+  const dettagli: Record<string, unknown>[] = [];
+  for (const [uscitaId, lista] of pronti) {
+    const refIds = lista.map((riga: any) => String(riga.id));
+    const uscita = usciteMap.get(uscitaId);
+    // Foto ancora presenti (se nel frattempo sono state tolte non si annunciano).
+    const presenti = new Set<string>(uscita?.photo_urls ?? []);
+    const foto = new Set<string>(lista.flatMap((riga: any) => riga.foto ?? []).filter((f: string) => presenti.has(f)));
+    const feedback = lista.some((riga: any) => riga.feedback) && Boolean(String(uscita?.feedback ?? "").trim());
+    const autori = new Set(lista.map((riga: any) => riga.autore).filter(Boolean));
+
+    const destinatari = new Map<string, any>();
+    for (const memberId of [...(uscita?.participants_ids ?? []), uscita?.responsabile_id].filter(Boolean)) {
+      const profilo = profiloDelSocio(memberId);
+      if (profilo && !autori.has(profilo.id)) destinatari.set(profilo.id, profilo);
+    }
+    const scelti = [...destinatari.values()].filter(
+      (p: any) => !soloA || String(p.email ?? "").toLowerCase() === soloA,
+    );
+
+    // Niente da dire o nessuno da avvisare: solo registrato, così non torna.
+    if (!uscita || (!foto.size && !feedback) || !scelti.length) {
+      for (const refId of refIds) await claim(supabase, runId, { kind, refId, meta: { uscita_id: uscitaId, saltato: true } });
+      await markLog(supabase, kind, refIds, "SKIPPED", "Nessun avviso necessario");
+      continue;
+    }
+    let nuovo = true;
+    for (const refId of refIds) {
+      if (!(await claim(supabase, runId, { kind, refId, meta: { uscita_id: uscitaId, foto: foto.size, feedback } }))) nuovo = false;
+    }
+    if (!nuovo) continue;
+
+    const emails = scelti.filter((p: any) => pref.get(p.id)?.email !== false && p.email).map((p: any) => p.email as string);
+    const pushIds = scelti.filter((p: any) => pref.get(p.id)?.push !== false).map((p: any) => p.id as string);
+    const novita = [
+      foto.size ? `${foto.size} ${foto.size === 1 ? "nuova foto" : "nuove foto"}` : "",
+      feedback ? "il feedback" : "",
+    ].filter(Boolean).join(" e ");
+    const nomeAttivita = uscita.titolo ?? perTipo(uscita.tipo, "uscita", "evento");
+
+    const result = emails.length
+      ? await sendWebhook(config, {
+        type: "uscita_contenuti",
+        item: {
+          id: uscita.id,
+          titolo: uscita.titolo,
+          data: uscita.data,
+          luogo: uscita.luogo,
+          tipo: uscita.tipo,
+          foto: foto.size,
+          feedback: feedback ? String(uscita.feedback).trim() : null,
+        },
+        app_url: appUrl,
+        recipients: { soci: emails },
+        meta: { runId, kind, solo_a: soloA || null },
+      })
+      : { configured: Boolean(config.webhook), ok: true, status: null as number | null };
+    if (emails.length) await finalize(supabase, config, kind, refIds, result);
+    else await markLog(supabase, kind, refIds, config.testMode ? "SKIPPED" : "SENT", "Solo notifica push");
+
+    const push = await sendPushSicuro(supabase, priv, pushIds, [{
+      title: `${nomeAttivita}: ${novita}`,
+      body: `${perTipo(uscita.tipo, "L'uscita", "L'evento")} del ${giornoIt(uscita.data)}${uscita.luogo ? ` · ${uscita.luogo}` : ""}: apri per vedere.`,
+      url: `/uscite/${uscita.id}`,
+      tag: `uscita-contenuti-${uscita.id}`,
+    }], config.testMode, runId);
+    avvisati += 1;
+    dettagli.push({ uscita_id: uscitaId, foto: foto.size, feedback, email: emails.length, push });
+  }
+
+  return { total: nuovi.length, new: avvisati, in_attesa: inAttesa, dettagli, prova: Boolean(soloA) };
+}
+
+// ---------------------------------------------------------------------------
 /** Confronto a tempo costante, per non rivelare il token un carattere alla volta. */
 function stessoToken(a: string, b: string) {
   if (!a || !b || a.length !== b.length) return false;
@@ -1791,6 +1940,7 @@ async function runCron(req: Request, interno = false) {
       ["adesioni", () => checkAdesioni(supabase, config, runId, now)],
       ["richieste_accesso", () => checkRichiesteAccesso(supabase, config, runId, now)],
       ["acar_revisioni", () => checkAcarRevisioni(supabase, config, runId, now)],
+      ["contenuti_chiuse", () => checkContenutiChiuse(supabase, config, runId, now)],
     ];
     // Anche movimenti di magazzino, richieste di accesso e revisioni ACAR: così gli avvisi
     // arrivano entro una decina di minuti.
@@ -1803,6 +1953,7 @@ async function runCron(req: Request, interno = false) {
       "adesioni",
       "richieste_accesso",
       "acar_revisioni",
+      "contenuti_chiuse",
     ];
     for (const [name, fn] of controlli.filter(([name]) => gruppo === "tutti" || CONTROLLI_SOCI.includes(name))) {
       try {
