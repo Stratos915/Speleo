@@ -470,6 +470,35 @@ function buildMessage(payload: Record<string, any>): Message | null {
     };
   }
 
+  // Foto o feedback aggiunti a un'uscita/evento già chiuso: ai partecipanti, in copia nascosta.
+  if (payload.type === "uscita_contenuti") {
+    const item = payload.item ?? null;
+    if (!item?.id || (!item.foto && !item.feedback)) return null;
+    const appUrl = String(payload.app_url ?? "https://speleoapp.netlify.app").replace(/\/+$/, "");
+    const titolo = item.titolo ?? maiuscola(nome(item.tipo));
+    const novita = [
+      item.foto ? `${item.foto} ${item.foto === 1 ? "nuova foto" : "nuove foto"}` : "",
+      item.feedback ? "il feedback" : "",
+    ].filter(Boolean).join(" e ");
+    return {
+      subject: `GSU · ${titolo} (${formatDayIt(item.data)}): ${novita}`,
+      to: [],
+      bcc: collectEmails([recipients.soci]),
+      body: [
+        `${genere(item.tipo, "All'uscita", "All'evento")} a cui hai partecipato sono stati aggiunti ${novita}:`,
+        "",
+        `• ${titolo}`,
+        `  Quando: ${formatWeekdayIt(item.data)}${item.luogo ? ` · ${item.luogo}` : ""}`,
+        ...(item.feedback ? ["", "Feedback:", String(item.feedback)] : []),
+        "",
+        `Apri ${genere(item.tipo, "l'uscita", "l'evento")}: ${appUrl}/uscite/${item.id}`,
+        "",
+        "Non vuoi più ricevere questi avvisi? Disattivali dal pulsante «🔔 Avvisi»",
+        "in alto nell'app, sotto il tuo nome.",
+      ].join("\n"),
+    };
+  }
+
   // Promemoria personale: il giorno prima della riconsegna del materiale.
   if (payload.type === "prestito_promemoria") {
     const prestito = payload.prestito ?? {};
