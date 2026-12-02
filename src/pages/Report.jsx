@@ -5,9 +5,13 @@ import { getEquipment } from '../services/equipment.js';
 import { getActivityLogs } from '../services/activityLogs.js';
 import useAuth from '../context/useAuth.js';
 import { dedupeMembers, emailSocio, formatMemberLabel, mappaEmailSoci, ordinaSociPerNome } from '../utils/members.js';
-import { canViewQuote, canViewSacchiScuola, getAllRoles } from '../utils/permissions.js';
+import { canViewAcar, canViewQuote, canViewSacchiScuola, getAllRoles } from '../utils/permissions.js';
 import { MigrazioneSacchiMancante, getSacchi } from '../services/sacchiScuola.js';
 import { colonneSacchi, colonneSacchiPdf, consegneSacchi, riepilogoSacchi, righeSacchi } from '../utils/sacchiExport.js';
+import { MigrazioneAcarMancante, getMaterialeAcar } from '../services/acar.js';
+import { getPrestitiAperti } from '../services/prestitiSpeciali.js';
+import { riepilogoAcar } from '../utils/acar.js';
+import { colonneAcar, colonneAcarPdf, righeAcar } from '../utils/acarExport.js';
 import AccountRegistrati from '../components/AccountRegistrati.jsx';
 import SceltaRuoli from '../components/SceltaRuoli.jsx';
 import { fetchAccessEvents, fetchDailyVisits } from '../services/analytics.js';
@@ -159,6 +163,9 @@ export default function Report() {
   const vedeQuote = canViewQuote(roles?.length ? roles : [role]);
   const vedeSacchi = canViewSacchiScuola(roles?.length ? roles : [role]);
   const [sacchiBusy, setSacchiBusy] = useState(false);
+  // Magazzino ACAR: lo vedono tutti tranne i soci semplici (come nella pagina Magazzino).
+  const vedeAcar = canViewAcar(roles?.length ? roles : [role]);
+  const [acarBusy, setAcarBusy] = useState(false);
   const colonneSociCompleto = vedeQuote
     ? csvColumns.soci_full
     : csvColumns.soci_full.filter((col) => col.key !== 'status_label');
@@ -987,6 +994,44 @@ export default function Report() {
       );
     } finally {
       setSacchiBusy(false);
+    }
+  }
+
+  // Magazzino ACAR (migrazione 20): si legge al momento dell'esportazione.
+  // I prestiti aperti (migrazione 22) si aggiungono se disponibili, altrimenti la colonna non c'è.
+  async function handleAcarExport(format = 'csv') {
+    setError('');
+    setAcarBusy(true);
+    try {
+      const [materiale, prestiti] = await Promise.all([
+        getMaterialeAcar(),
+        getPrestitiAperti('acar').catch(() => new Map()),
+      ]);
+      if (!materiale.length) {
+        setError('Non ci sono pezzi nel magazzino ACAR da esportare.');
+        return;
+      }
+      const usciteMap = new Map(uscite.map((item) => [String(item.id), item]));
+      const righe = righeAcar(materiale, prestiti, usciteMap);
+      const conPrestiti = righe.some((riga) => riga.prestito);
+      const nomeFile = `magazzino-acar-${new Date().toISOString().slice(0, 10)}`;
+      if (format === 'pdf') {
+        await downloadPdfTable('Magazzino ACAR', colonneAcarPdf(conPrestiti), righe, `${nomeFile}.pdf`, {
+          intro: [`Situazione al ${new Date().toLocaleDateString('it-IT')}: ${riepilogoAcar(materiale)}`],
+        });
+      } else if (format === 'xlsx') {
+        triggerDownload(buildXlsxBlob(colonneAcar(conPrestiti), righe), `${nomeFile}.xlsx`);
+      } else {
+        triggerDownload(buildCsv(righe, colonneAcar(conPrestiti)), `${nomeFile}.csv`, 'text/csv;charset=utf-8;');
+      }
+    } catch (exportError) {
+      setError(
+        exportError instanceof MigrazioneAcarMancante
+          ? exportError.message
+          : exportError.message ?? 'Esportazione del magazzino ACAR non riuscita.',
+      );
+    } finally {
+      setAcarBusy(false);
     }
   }
 
@@ -1873,6 +1918,16 @@ export default function Report() {
                 onPdf={() => handleSacchiExport('pdf')}
                 onXlsx={() => handleSacchiExport('xlsx')}
                 disabled={loading || sacchiBusy}
+              />
+            )}
+            {vedeAcar && (
+              <ReportCard
+                title="Magazzino ACAR"
+                description="Bombole, erogatori e maschere: matricole, dati tecnici, scadenze di revisione e prestiti in corso; in CSV ed Excel anche il link alla scheda di revisione."
+                onCsv={() => handleAcarExport()}
+                onPdf={() => handleAcarExport('pdf')}
+                onXlsx={() => handleAcarExport('xlsx')}
+                disabled={loading || acarBusy}
               />
             )}
             <article className="card" style={{ padding: 0 }}>
