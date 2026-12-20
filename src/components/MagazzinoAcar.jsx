@@ -24,7 +24,9 @@ import {
   aggiungiAcar,
   eliminaAcar,
   getMaterialeAcar,
+  impostaFotoAcar,
 } from '../services/acar.js';
+import { caricaFotoMateriale, rimuoviFotoMateriale, urlFotoMateriale } from '../services/fotoMateriali.js';
 import { MigrazionePrestitiMancante, getPrestitiAperti } from '../services/prestitiSpeciali.js';
 import { returnLoan } from '../services/loans.js';
 import { getUscite } from '../services/uscite.js';
@@ -105,6 +107,9 @@ export default function MagazzinoAcar() {
   const [prestitiAttivi, setPrestitiAttivi] = useState(null);
   const [usciteMap, setUsciteMap] = useState(() => new Map());
   const [presta, setPresta] = useState(null);
+  // Foto (migrazione 25): pezzo in caricamento e foto ingrandita.
+  const [fotoInCaricamento, setFotoInCaricamento] = useState(null);
+  const [fotoGrande, setFotoGrande] = useState(null);
 
   const carica = useCallback(async () => {
     try {
@@ -137,6 +142,12 @@ export default function MagazzinoAcar() {
   useEffect(() => {
     if (puoVedere && aperta && !caricato) carica();
   }, [puoVedere, aperta, caricato, carica]);
+
+  // Le foto si mostrano solo se la colonna foto_path esiste (migrazione 25).
+  const fotoAttive = useMemo(
+    () => materiale.some((pezzo) => Object.prototype.hasOwnProperty.call(pezzo, 'foto_path')),
+    [materiale],
+  );
 
   const daRevisionare = useMemo(() => materiale.filter((p) => avvisoRevisione(p)).length, [materiale]);
   const inPrestito = useMemo(() => materiale.filter((p) => prestiti.has(p.id)).length, [materiale, prestiti]);
@@ -219,7 +230,46 @@ export default function MagazzinoAcar() {
       .filter(Boolean)
       .join(' ');
     if (!window.confirm(`Eliminare «${nome}» dal magazzino ACAR?`)) return;
-    await esegui(() => eliminaAcar(pezzo.id));
+    const ok = await esegui(() => eliminaAcar(pezzo.id));
+    if (ok && pezzo.foto_path) await rimuoviFotoMateriale(pezzo.foto_path);
+  };
+
+  // Foto del pezzo: caricata nell'archivio delle foto dei materiali, sottocartella acar/.
+  const caricaFoto = async (pezzo, file) => {
+    if (!file || !puoModificare) return;
+    setErrore('');
+    setFotoInCaricamento(pezzo.id);
+    try {
+      const nuova = await caricaFotoMateriale(`acar/${pezzo.id}`, file);
+      try {
+        await impostaFotoAcar(pezzo.id, nuova);
+      } catch (error) {
+        await rimuoviFotoMateriale(nuova);
+        throw error;
+      }
+      if (pezzo.foto_path) await rimuoviFotoMateriale(pezzo.foto_path);
+      await carica();
+    } catch (error) {
+      setErrore(`Foto non caricata: ${error.message ?? 'errore sconosciuto'}`);
+    } finally {
+      setFotoInCaricamento(null);
+    }
+  };
+
+  const eliminaFoto = async (pezzo) => {
+    if (!pezzo.foto_path || !puoModificare) return;
+    if (!window.confirm(`Eliminare la foto di «${pezzo.descrizione || tipoAcar(pezzo.tipo).label}»?`)) return;
+    setErrore('');
+    setFotoInCaricamento(pezzo.id);
+    try {
+      await impostaFotoAcar(pezzo.id, null);
+      await rimuoviFotoMateriale(pezzo.foto_path);
+      await carica();
+    } catch (error) {
+      setErrore(`Foto non eliminata: ${error.message ?? 'errore sconosciuto'}`);
+    } finally {
+      setFotoInCaricamento(null);
+    }
   };
 
   const rientrato = async (pezzo) => {
@@ -410,9 +460,21 @@ export default function MagazzinoAcar() {
                       return (
                         <li key={pezzo.id} id={`acar-${pezzo.id}`} className="scuola-pezzo">
                           <div className="scuola-pezzo-testa">
-                            <span>
-                              <strong>{pezzo.descrizione || tipoAcar(pezzo.tipo).label}</strong>
-                              {pezzo.matricola ? <small> · matr. {pezzo.matricola}</small> : null}
+                            <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', minWidth: 0 }}>
+                              {fotoAttive && (
+                                <FotoPezzo
+                                  pezzo={pezzo}
+                                  modificabile={puoModificare}
+                                  inCaricamento={fotoInCaricamento === pezzo.id}
+                                  onApri={(url) => setFotoGrande({ url, nome: pezzo.descrizione || tipoAcar(pezzo.tipo).label })}
+                                  onCarica={(file) => caricaFoto(pezzo, file)}
+                                  onElimina={() => eliminaFoto(pezzo)}
+                                />
+                              )}
+                              <span>
+                                <strong>{pezzo.descrizione || tipoAcar(pezzo.tipo).label}</strong>
+                                {pezzo.matricola ? <small> · matr. {pezzo.matricola}</small> : null}
+                              </span>
                             </span>
                             {pezzo.scheda_url && (
                               <a href={pezzo.scheda_url} target="_blank" rel="noreferrer">📄 Certificato</a>
@@ -503,6 +565,70 @@ export default function MagazzinoAcar() {
           )}
         </div>
       )}
+      {fotoGrande && (
+        <div
+          className="foto-grande"
+          role="dialog"
+          aria-label={`Foto di ${fotoGrande.nome}`}
+          onClick={() => setFotoGrande(null)}
+          onKeyDown={(event) => event.key === 'Escape' && setFotoGrande(null)}
+          tabIndex={-1}
+        >
+          <img src={fotoGrande.url} alt={fotoGrande.nome} />
+          <p>{fotoGrande.nome} · tocca per chiudere</p>
+        </div>
+      )}
     </section>
+  );
+}
+
+// Miniatura del pezzo: tocca per ingrandire. Chi modifica il magazzino ACAR
+// aggiunge la foto da qui (sul telefono si apre la fotocamera) o la toglie con ✕.
+function FotoPezzo({ pezzo, modificabile, inCaricamento, onApri, onCarica, onElimina }) {
+  const url = urlFotoMateriale(pezzo.foto_path);
+  const nome = pezzo.descrizione || tipoAcar(pezzo.tipo).label;
+  if (url) {
+    return (
+      <span className="mat-foto-box">
+        <button type="button" className="mat-foto" onClick={() => onApri(url)} aria-label={`Ingrandisci la foto di ${nome}`}>
+          <img src={url} alt="" loading="lazy" />
+        </button>
+        {modificabile && (
+          <button
+            type="button"
+            className="mat-foto-elimina"
+            onClick={onElimina}
+            disabled={inCaricamento}
+            aria-label={`Elimina la foto di ${nome}`}
+            title="Elimina foto"
+          >
+            {inCaricamento ? '…' : '✕'}
+          </button>
+        )}
+      </span>
+    );
+  }
+  if (!modificabile) {
+    return (
+      <span className="mat-foto mat-foto--vuota" aria-hidden="true">
+        {tipoAcar(pezzo.tipo).icona ?? '🤿'}
+      </span>
+    );
+  }
+  return (
+    <label className="mat-foto mat-foto--vuota mat-foto--aggiungi" title="Aggiungi una foto">
+      {inCaricamento ? '…' : '📷'}
+      <input
+        type="file"
+        accept="image/*"
+        hidden
+        disabled={inCaricamento}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = '';
+          if (file) onCarica(file);
+        }}
+      />
+    </label>
   );
 }

@@ -37,6 +37,15 @@ export async function aggiornaAcar(id, valori) {
   controlla(error);
 }
 
+/** Foto del pezzo (migrazione 25): percorso nell'archivio materiali-foto, o null per toglierla. */
+export async function impostaFotoAcar(id, fotoPath) {
+  const { error } = await supabase.from(TABELLA).update({ foto_path: fotoPath }).eq('id', id);
+  if (error?.code === '42703' || error?.code === 'PGRST204') {
+    throw new Error('Per le foto del materiale ACAR va eseguita la migrazione 25 su Supabase.');
+  }
+  controlla(error);
+}
+
 export async function eliminaAcar(id) {
   const { error } = await supabase.from(TABELLA).delete().eq('id', id);
   controlla(error);
