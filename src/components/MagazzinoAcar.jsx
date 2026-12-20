@@ -110,6 +110,9 @@ export default function MagazzinoAcar() {
   // Foto (migrazione 25): pezzo in caricamento e foto ingrandita.
   const [fotoInCaricamento, setFotoInCaricamento] = useState(null);
   const [fotoGrande, setFotoGrande] = useState(null);
+  // Foto scelta nel modulo (nuovo pezzo o modifica) e richiesta di toglierla.
+  const [fotoFile, setFotoFile] = useState(null);
+  const [fotoRimossa, setFotoRimossa] = useState(false);
 
   const carica = useCallback(async () => {
     try {
@@ -143,9 +146,10 @@ export default function MagazzinoAcar() {
     if (puoVedere && aperta && !caricato) carica();
   }, [puoVedere, aperta, caricato, carica]);
 
-  // Le foto si mostrano solo se la colonna foto_path esiste (migrazione 25).
+  // Le foto si mostrano se la colonna foto_path esiste (migrazione 25);
+  // con il magazzino vuoto non si può sapere, e il campo foto resta visibile.
   const fotoAttive = useMemo(
-    () => materiale.some((pezzo) => Object.prototype.hasOwnProperty.call(pezzo, 'foto_path')),
+    () => !materiale.length || materiale.some((pezzo) => Object.prototype.hasOwnProperty.call(pezzo, 'foto_path')),
     [materiale],
   );
 
@@ -168,8 +172,14 @@ export default function MagazzinoAcar() {
     });
   };
 
+  const azzeraFoto = () => {
+    setFotoFile(null);
+    setFotoRimossa(false);
+  };
+
   const chiudiModulo = () => {
     setModulo(null);
+    azzeraFoto();
     setErrore('');
   };
 
@@ -192,6 +202,7 @@ export default function MagazzinoAcar() {
 
   const nuovo = (tipo) => {
     setValori({ ...VUOTO, tipo, percentuale_ossigeno: tipo === 'bombola' ? '21' : '' });
+    azzeraFoto();
     setModulo({ id: null });
     tornaAllaScheda('acar-modulo-nuovo');
   };
@@ -199,12 +210,14 @@ export default function MagazzinoAcar() {
   // Stessi dati, senza matricola né scheda: comodo per più bombole uguali.
   const duplica = (pezzo) => {
     setValori({ ...valoriDa(pezzo), matricola: '', scheda_url: '' });
+    azzeraFoto();
     setModulo({ id: null });
     tornaAllaScheda('acar-modulo-nuovo');
   };
 
   const modifica = (pezzo) => {
     setValori(valoriDa(pezzo));
+    azzeraFoto();
     setModulo({ id: pezzo.id });
   };
 
@@ -218,11 +231,38 @@ export default function MagazzinoAcar() {
       }
     }
     const id = modulo.id;
+    const vecchiaFoto = id ? materiale.find((pezzo) => pezzo.id === id)?.foto_path ?? null : null;
+    let fotoNonSalvata = '';
     const ok = await esegui(
-      async () => (id ? (await aggiornaAcar(id, valori), { id }) : aggiungiAcar(valori)),
+      async () => {
+        const esito = id ? (await aggiornaAcar(id, valori), { id }) : await aggiungiAcar(valori);
+        // Il pezzo è salvato: la foto si carica dopo, e un suo errore non annulla il salvataggio.
+        try {
+          if (fotoFile) {
+            const nuova = await caricaFotoMateriale(`acar/${esito.id}`, fotoFile);
+            try {
+              await impostaFotoAcar(esito.id, nuova);
+            } catch (error) {
+              await rimuoviFotoMateriale(nuova);
+              throw error;
+            }
+            if (vecchiaFoto) await rimuoviFotoMateriale(vecchiaFoto);
+          } else if (fotoRimossa && vecchiaFoto) {
+            await impostaFotoAcar(esito.id, null);
+            await rimuoviFotoMateriale(vecchiaFoto);
+          }
+        } catch (error) {
+          fotoNonSalvata = `Materiale salvato, ma la foto no: ${error.message ?? 'errore sconosciuto'}`;
+        }
+        return esito;
+      },
       (esito) => (esito?.id ? `acar-${esito.id}` : null),
     );
-    if (ok) setModulo(null);
+    if (ok) {
+      setModulo(null);
+      azzeraFoto();
+      if (fotoNonSalvata) setErrore(fotoNonSalvata);
+    }
   };
 
   const elimina = async (pezzo) => {
@@ -343,9 +383,10 @@ export default function MagazzinoAcar() {
       )}
 
       <div className="scuola-campi">
-        <label>
+        <label style={{ minWidth: 0 }}>
           Scadenza revisione
-          <input type="date" {...campo('scadenza_revisione')} />
+          {/* Su iPhone il campo data ha una larghezza minima propria: così resta nel riquadro. */}
+          <input type="date" style={{ minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }} {...campo('scadenza_revisione')} />
         </label>
         <label>
           Link certificato / scheda revisione
@@ -356,6 +397,20 @@ export default function MagazzinoAcar() {
         Note
         <input type="text" {...campo('note')} />
       </label>
+      {fotoAttive && (
+        <CampoFotoAcar
+          attuale={fotoRimossa || !modulo?.id ? null : materiale.find((pezzo) => pezzo.id === modulo.id)?.foto_path ?? null}
+          file={fotoFile}
+          onScegli={(file) => {
+            setFotoFile(file);
+            setFotoRimossa(false);
+          }}
+          onTogli={() => {
+            setFotoFile(null);
+            setFotoRimossa(true);
+          }}
+        />
+      )}
       {errore && <p className="scuola-errore">{errore}</p>}
       <div className="scuola-azioni">
         <button type="submit" disabled={inCorso}>{inCorso ? 'Salvataggio…' : modulo?.id ? 'Salva' : 'Aggiungi'}</button>
@@ -630,5 +685,45 @@ function FotoPezzo({ pezzo, modificabile, inCaricamento, onApri, onCarica, onEli
         }}
       />
     </label>
+  );
+}
+
+// Campo foto del modulo: anteprima della foto scelta o di quella già salvata.
+function CampoFotoAcar({ attuale, file, onScegli, onTogli }) {
+  const anteprima = useMemo(() => (file ? URL.createObjectURL(file) : ''), [file]);
+  useEffect(() => () => anteprima && URL.revokeObjectURL(anteprima), [anteprima]);
+  const mostrata = anteprima || urlFotoMateriale(attuale);
+  return (
+    <div style={{ display: 'grid', gap: '0.4rem' }}>
+      <span>Foto (facoltativa)</span>
+      <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
+        {mostrata ? (
+          <img src={mostrata} alt="" className="mat-foto" style={{ objectFit: 'cover' }} />
+        ) : (
+          <span className="mat-foto mat-foto--vuota" aria-hidden="true">
+            📷
+          </span>
+        )}
+        <label className="pill-button" style={{ cursor: 'pointer' }}>
+          {mostrata ? 'Cambia foto' : 'Scegli o scatta una foto'}
+          <input
+            type="file"
+            accept="image/*"
+            hidden
+            onChange={(event) => {
+              const scelto = event.target.files?.[0];
+              event.target.value = '';
+              if (scelto) onScegli(scelto);
+            }}
+          />
+        </label>
+        {mostrata && (
+          <button type="button" className="scuola-btn-neutro" onClick={onTogli}>
+            Togli foto
+          </button>
+        )}
+      </div>
+      <small style={{ color: 'var(--color-muted)' }}>La foto viene ridotta automaticamente prima del caricamento.</small>
+    </div>
   );
 }
