@@ -17,6 +17,11 @@ export default function AuthCallback() {
       const accessToken = hashParams.get('access_token') ?? searchParams.get('access_token');
       const refreshToken = hashParams.get('refresh_token') ?? searchParams.get('refresh_token');
       if (accessToken && refreshToken) {
+        // Il client Supabase legge già da solo i token nell'indirizzo all'avvio.
+        // Chiamare subito setSession in parallelo può bloccare l'accesso
+        // (resta fermo su «Caricamento credenziali»): prima si aspetta la sua lettura.
+        const { data: letta } = await supabase.auth.getSession();
+        if (letta?.session) return;
         const { error: sessionError } = await supabase.auth.setSession({
           access_token: accessToken,
           refresh_token: refreshToken,
