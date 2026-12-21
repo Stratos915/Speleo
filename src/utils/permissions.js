@@ -150,6 +150,24 @@ export function canEditAcar(role) {
   return hasOne(role, ACAR_EDIT_ROLES);
 }
 
+// Eliminare materiale dal magazzino (inventario, sacchi scuola, ACAR) non è consentito
+// al presidente (migrazione 26): può aggiungere e modificare, ma non cancellare.
+// Il database applica la stessa regola.
+const INVENTARIO_DELETE_ROLES = ['admin', 'magazziniere'];
+const SACCHI_DELETE_ROLES = ['admin', 'magazziniere', 'direttore_scuola'];
+
+export function canDeleteInventory(role) {
+  return hasOne(role, INVENTARIO_DELETE_ROLES);
+}
+
+export function canDeleteAcar(role) {
+  return hasOne(role, INVENTARIO_DELETE_ROLES);
+}
+
+export function canDeleteSacchiScuola(role) {
+  return hasOne(role, SACCHI_DELETE_ROLES);
+}
+
 export function getAllRoles() {
   return [...ALL_ROLES];
 }
