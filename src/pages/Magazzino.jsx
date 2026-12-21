@@ -19,6 +19,7 @@ import { getDpiAlerts } from '../utils/dpi.js';
 import './Magazzino.css';
 import { caricaFotoMateriale, rimuoviFotoMateriale, urlFotoMateriale } from '../services/fotoMateriali.js';
 import { tornaAllaScheda } from '../utils/scorrimento.js';
+import { canDeleteInventory } from '../utils/permissions.js';
 import MaterialeScuola from '../components/MaterialeScuola.jsx';
 import MagazzinoAcar from '../components/MagazzinoAcar.jsx';
 
@@ -70,6 +71,8 @@ export default function Magazzino() {
   const { roles, user } = useAuth();
   const { canEditSection, canUseAction } = usePermissions();
   const canEditInventory = canEditSection('inventory');
+  // Il presidente può modificare ma non eliminare il materiale (migrazione 26).
+  const canDeleteMaterial = canEditInventory && canDeleteInventory(roles);
   const canLoanInventory = canUseAction('magazzino', 'loan');
   const canManageInspections = ['admin', 'presidente', 'magazziniere'].some((ruolo) => roles.includes(ruolo));
   const { adminAlerts, dismissAlert } = useAlerts();
@@ -508,6 +511,7 @@ export default function Magazzino() {
   }
 
   async function handleDelete(id) {
+    if (!canDeleteMaterial) return;
     if (!window.confirm('Vuoi davvero eliminare questo materiale?')) return;
     setError('');
     try {
@@ -880,14 +884,15 @@ export default function Magazzino() {
                     >
                       Modifica
                     </button>
-                    <button
-                      type="button"
-                      style={{ background: '#e03131', opacity: canEditInventory ? 1 : 0.5, cursor: canEditInventory ? 'pointer' : 'not-allowed' }}
-                      onClick={() => canEditInventory && handleDelete(material.id)}
-                      disabled={!canEditInventory}
-                    >
-                      Elimina
-                    </button>
+                    {canDeleteMaterial && (
+                      <button
+                        type="button"
+                        style={{ background: '#e03131' }}
+                        onClick={() => handleDelete(material.id)}
+                      >
+                        Elimina
+                      </button>
+                    )}
                     {canLoanInventory && (
                       <button
                         type="button"
