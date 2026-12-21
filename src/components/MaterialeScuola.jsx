@@ -5,7 +5,7 @@
 // migrazione 19).
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import usePermissions from '../hooks/usePermissions.js';
-import { canEditSacchiScuola, canViewSacchiScuola } from '../utils/permissions.js';
+import { canDeleteSacchiScuola, canEditSacchiScuola, canViewSacchiScuola } from '../utils/permissions.js';
 import { getDpiAlerts } from '../utils/dpi.js';
 import { tornaAllaScheda } from '../utils/scorrimento.js';
 import {
@@ -67,6 +67,8 @@ export default function MaterialeScuola() {
   const { roles } = usePermissions();
   const puoVedere = canViewSacchiScuola(roles);
   const puoModificare = canEditSacchiScuola(roles);
+  // Il presidente può modificare ma non eliminare sacchi o pezzi (migrazione 26).
+  const puoEliminare = puoModificare && canDeleteSacchiScuola(roles);
 
   const [aperta, setAperta] = useState(leggiAperta);
   const [sacchi, setSacchi] = useState([]);
@@ -226,6 +228,7 @@ export default function MaterialeScuola() {
   };
 
   const cancellaSacco = async (sacco) => {
+    if (!puoEliminare) return;
     const pezzi = sacco.materiale.length;
     const conferma = window.confirm(
       `Eliminare il sacco n° ${sacco.numero}${pezzi ? ` e l'elenco dei ${pezzi} pezzi che contiene` : ''}?\n` +
@@ -306,6 +309,7 @@ export default function MaterialeScuola() {
   };
 
   const cancellaPezzo = async (pezzo) => {
+    if (!puoEliminare) return;
     if (!window.confirm(`Togliere «${pezzo.nome}» dall'elenco del sacco?`)) return;
     await esegui(() => eliminaPezzo(pezzo.id), `sacco-${pezzo.sacco_id}`);
   };
@@ -584,9 +588,11 @@ export default function MaterialeScuola() {
                                       {puoModificare && (
                                         <div className="scuola-azioni scuola-azioni--piccole">
                                           <button type="button" onClick={() => modificaPezzo(pezzo)} disabled={inCorso}>Modifica</button>
-                                          <button type="button" className="scuola-btn-elimina" onClick={() => cancellaPezzo(pezzo)} disabled={inCorso}>
-                                            Togli
-                                          </button>
+                                          {puoEliminare && (
+                                            <button type="button" className="scuola-btn-elimina" onClick={() => cancellaPezzo(pezzo)} disabled={inCorso}>
+                                              Togli
+                                            </button>
+                                          )}
                                         </div>
                                       )}
                                     </li>
@@ -659,15 +665,17 @@ export default function MaterialeScuola() {
                               <button type="button" className="scuola-btn-neutro" onClick={() => modificaSacco(sacco)} disabled={inCorso}>
                                 Modifica sacco
                               </button>
-                              <button
-                                type="button"
-                                className="scuola-btn-elimina"
-                                onClick={() => cancellaSacco(sacco)}
-                                disabled={inCorso || prestiti.has(sacco.id)}
-                                title={prestiti.has(sacco.id) ? 'È consegnato: registra prima il rientro.' : undefined}
-                              >
-                                Elimina sacco
-                              </button>
+                              {puoEliminare && (
+                                <button
+                                  type="button"
+                                  className="scuola-btn-elimina"
+                                  onClick={() => cancellaSacco(sacco)}
+                                  disabled={inCorso || prestiti.has(sacco.id)}
+                                  title={prestiti.has(sacco.id) ? 'È consegnato: registra prima il rientro.' : undefined}
+                                >
+                                  Elimina sacco
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>
