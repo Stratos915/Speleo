@@ -5,7 +5,7 @@
 // admin, presidente e magazziniere (migrazioni 20 e 21).
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import usePermissions from '../hooks/usePermissions.js';
-import { canEditAcar, canViewAcar } from '../utils/permissions.js';
+import { canDeleteAcar, canEditAcar, canViewAcar } from '../utils/permissions.js';
 import { tornaAllaScheda } from '../utils/scorrimento.js';
 import {
   REVISIONE_WARNING_DAYS,
@@ -90,6 +90,8 @@ export default function MagazzinoAcar() {
   const { roles } = usePermissions();
   const puoVedere = canViewAcar(roles);
   const puoModificare = canEditAcar(roles);
+  // Il presidente può modificare ma non eliminare (migrazione 26).
+  const puoEliminare = puoModificare && canDeleteAcar(roles);
 
   const [aperta, setAperta] = useState(leggiAperta);
   const [materiale, setMateriale] = useState([]);
@@ -266,6 +268,7 @@ export default function MagazzinoAcar() {
   };
 
   const elimina = async (pezzo) => {
+    if (!puoEliminare) return;
     const nome = [tipoAcar(pezzo.tipo).label, pezzo.descrizione, pezzo.matricola ? `matr. ${pezzo.matricola}` : '']
       .filter(Boolean)
       .join(' ');
@@ -587,15 +590,17 @@ export default function MagazzinoAcar() {
                               <button type="button" className="scuola-btn-neutro" onClick={() => duplica(pezzo)} disabled={inCorso}>
                                 ⧉ Duplica
                               </button>
-                              <button
-                                type="button"
-                                className="scuola-btn-elimina"
-                                onClick={() => elimina(pezzo)}
-                                disabled={inCorso || prestiti.has(pezzo.id)}
-                                title={prestiti.has(pezzo.id) ? 'È in prestito: registra prima il rientro.' : undefined}
-                              >
-                                Elimina
-                              </button>
+                              {puoEliminare && (
+                                <button
+                                  type="button"
+                                  className="scuola-btn-elimina"
+                                  onClick={() => elimina(pezzo)}
+                                  disabled={inCorso || prestiti.has(pezzo.id)}
+                                  title={prestiti.has(pezzo.id) ? 'È in prestito: registra prima il rientro.' : undefined}
+                                >
+                                  Elimina
+                                </button>
+                              )}
                             </div>
                           )}
                         </li>
