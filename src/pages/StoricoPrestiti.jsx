@@ -7,7 +7,7 @@ import useAlerts from '../hooks/useAlerts.js';
 import AlertList from '../components/AlertList.jsx';
 import { getEquipment } from '../services/equipment.js';
 import { getUscite } from '../services/uscite.js';
-import { returnLoan } from '../services/loans.js';
+import { returnLoan, setLoanUscita } from '../services/loans.js';
 
 const FILTERS = [
   { value: 'all', label: 'Tutti' },
@@ -34,6 +34,9 @@ export default function StoricoPrestiti() {
   const [query, setQuery] = useState('');
   const [returnMissingById, setReturnMissingById] = useState({});
   const [returnNotesById, setReturnNotesById] = useState({});
+  // Prestito di cui è aperta la scelta dell'uscita, e uscita scelta.
+  const [collegaId, setCollegaId] = useState(null);
+  const [collegaUscita, setCollegaUscita] = useState('');
 
   useEffect(() => {
     loadLoans();
@@ -134,6 +137,38 @@ export default function StoricoPrestiti() {
 
     setProcessingId(null);
     loadLoans();
+  }
+
+  /** Uscite ed eventi non chiusi, dal giorno del prestito in avanti (più quella già collegata). */
+  function usciteCollegabili(loan) {
+    const dal = String(loan.delivered_at ?? '').slice(0, 10);
+    return usciteList.filter(
+      (uscita) =>
+        String(uscita.id) === String(loan.uscita_id ?? '') ||
+        (uscita.status !== 'chiusa' && (!dal || String(uscita.data ?? '') >= dal)),
+    );
+  }
+
+  function apriCollega(loan) {
+    setError('');
+    setCollegaId(loan.id);
+    setCollegaUscita(loan.uscita_id ? String(loan.uscita_id) : '');
+  }
+
+  async function salvaCollegamento(loan, uscitaId) {
+    if (!canManageLoans) return;
+    if (!uscitaId && !window.confirm("Scollegare questo prestito dall'uscita?")) return;
+    setProcessingId(loan.id);
+    setError('');
+    try {
+      await setLoanUscita(loan.id, uscitaId || null);
+      setCollegaId(null);
+      await loadLoans();
+    } catch (linkError) {
+      setError(linkError.message);
+    } finally {
+      setProcessingId(null);
+    }
   }
 
   async function handleDeleteLoan(loan) {
@@ -246,6 +281,11 @@ export default function StoricoPrestiti() {
                 {reservedUntil && (
                   <p style={{ margin: '0.25rem 0', color: '#d9480f' }}>Disponibile in sede entro {reservedUntil}</p>
                 )}
+                {uscita && (
+                  <p style={{ margin: '0.25rem 0', color: 'var(--color-muted)' }}>
+                    Uscita: {uscita.titolo || 'senza titolo'} · {formatDateOnly(uscita.data)}
+                  </p>
+                )}
                 {uscitaDueLabel && (
                   <p style={{ margin: '0.25rem 0', color: 'var(--color-muted)' }}>
                     Riconsegna entro 7 giorni dalla data dell&apos;uscita: {uscitaDueLabel}
@@ -278,6 +318,41 @@ export default function StoricoPrestiti() {
                     />
                   </div>
                 )}
+                {canManageLoans && collegaId === loan.id && (
+                  <div style={{ display: 'grid', gap: '0.35rem', marginTop: '0.35rem' }}>
+                    <label style={{ fontSize: '0.85rem', color: 'var(--color-muted)' }}>
+                      Uscita o evento a cui collegare il prestito
+                      <select
+                        value={collegaUscita}
+                        onChange={(event) => setCollegaUscita(event.target.value)}
+                        style={{ marginTop: '0.25rem' }}
+                      >
+                        <option value="">— scegli —</option>
+                        {usciteCollegabili(loan).map((item) => (
+                          <option key={item.id} value={String(item.id)}>
+                            {formatDateOnly(item.data)} · {item.titolo || 'senza titolo'}
+                            {item.luogo ? ` (${item.luogo})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {!usciteCollegabili(loan).length && (
+                      <p style={{ margin: 0, fontSize: '0.85rem' }}>Nessuna uscita in programma dal giorno del prestito.</p>
+                    )}
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        disabled={!collegaUscita || processingId === loan.id}
+                        onClick={() => salvaCollegamento(loan, collegaUscita)}
+                      >
+                        {processingId === loan.id ? 'Salvataggio...' : 'Salva collegamento'}
+                      </button>
+                      <button type="button" style={{ background: '#868e96' }} onClick={() => setCollegaId(null)}>
+                        Annulla
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                   {loan.uscita_id && (
                     <button
@@ -286,6 +361,26 @@ export default function StoricoPrestiti() {
                       onClick={() => navigate(`/uscite/${loan.uscita_id}`)}
                     >
                       Apri uscita
+                    </button>
+                  )}
+                  {canManageLoans && loan.status === 'in_corso' && collegaId !== loan.id && (
+                    <button
+                      type="button"
+                      style={{ background: '#1098ad' }}
+                      disabled={processingId === loan.id}
+                      onClick={() => apriCollega(loan)}
+                    >
+                      {loan.uscita_id ? 'Cambia uscita' : "🔗 Collega a un'uscita"}
+                    </button>
+                  )}
+                  {canManageLoans && loan.status === 'in_corso' && loan.uscita_id && collegaId !== loan.id && (
+                    <button
+                      type="button"
+                      style={{ background: '#868e96' }}
+                      disabled={processingId === loan.id}
+                      onClick={() => salvaCollegamento(loan, null)}
+                    >
+                      Scollega
                     </button>
                   )}
                   {(canManageLoans || (user?.email && (loan.borrower_email || loan.borrower_name) === user.email)) &&

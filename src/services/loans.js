@@ -46,3 +46,19 @@ export async function returnLoan({ loanId, missingQuantity = 0, missingNotes = n
   if (error) throw new Error(friendlyDbError(error, 'Impossibile chiudere il prestito.'));
   return data;
 }
+
+/**
+ * Collega un prestito già registrato a un'uscita (o lo scollega con uscitaId null).
+ * Cambia solo il collegamento: quantità, date e riconsegna restano come sono.
+ */
+export async function setLoanUscita(loanId, uscitaId) {
+  const { data, error } = await supabase
+    .from('loans')
+    .update({ uscita_id: uscitaId ? String(uscitaId) : null })
+    .eq('id', loanId)
+    .select('id');
+  if (error) throw new Error(friendlyDbError(error, 'Impossibile collegare il prestito.'));
+  // Senza permessi il database non dà errore ma non aggiorna nessuna riga.
+  if (!data?.length) throw new Error('Non hai i permessi per questa operazione.');
+  return data[0];
+}
