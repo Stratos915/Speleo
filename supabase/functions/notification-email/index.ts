@@ -153,11 +153,17 @@ function plurale(elenco: any[], uscite = "uscite", eventi = "eventi", misti = "a
   return n === 0 ? uscite : n === elenco.length ? eventi : misti;
 }
 
+// Indirizzo con nome, @ e dominio con il punto: uno scritto male (es. «nome@») farebbe
+// rifiutare dal server di posta l'intero messaggio, anche per gli altri destinatari.
+const EMAIL_VALIDA = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+
 function collectEmails(values: unknown[]): string[] {
   const out = new Set<string>();
   for (const value of values.flat(2)) {
     const email = String(value ?? "").trim();
-    if (email && email.includes("@")) out.add(email);
+    if (!email) continue;
+    if (EMAIL_VALIDA.test(email)) out.add(email);
+    else console.warn("Indirizzo email non valido, saltato:", email);
   }
   return [...out];
 }
